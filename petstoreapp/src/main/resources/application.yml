@@ -6,6 +6,10 @@ petstore:
       url: ${PETSTOREPRODUCTSERVICE_URL:http://localhost:8082}
     order:
       url: ${PETSTOREORDERSERVICE_URL:http://localhost:8083}
+    # Module 6: OrderItemsReserver Azure Function (HTTP trigger)
+    orderitemsreserver:
+      url: ${ORDERITEMSRESERVER_URL:http://localhost:7071}
+      enabled: ${ORDERITEMSRESERVER_ENABLED:true}
   security:
     # Enable in Module 10
     enabled: ${PETSTORE_SECURITY_ENABLED:false}

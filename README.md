@@ -1,8 +1,10 @@
-# PetStore on Azure (CloudX Modules 3-5)
+# PetStore on Azure (CloudX Modules 3-6)
 
 Updated PetStore solution used for the EPAM CloudX "Associate MS Azure Developer (Java)" tasks:
 - **Module 3** - Azure App Services
 - **Module 4** - Azure Container Apps (see section below)
+- **Module 5** - Monitoring and Logging with Application Insights
+- **Module 6** - Azure Functions and Blob Storage (OrderItemsReserver)
 
 ---
 
@@ -124,3 +126,64 @@ Every app gets `APPLICATIONINSIGHTS_CONNECTION_STRING` from the Container Apps *
   ./scripts/deploy-module5.sh cleanup             # delete module5-rg
   ```
 - `kql/module5-queries.kql` - the KQL queries (session filter, exception count, custom event and metric).
+
+---
+
+## Module 6 - Functions and Storage (OrderItemsReserver)
+
+Every cart update in PetStore now also sends the **full order** to a new Azure Function, which writes it to Blob Storage
+as `<sessionId>.json`. The same session always uses the same file name, so the file is **overwritten** on every update.
+
+```
+Browser -> petstoreapp --(Feign HTTP POST /api/reserve)--> orderitemsreserver (Azure Function, Java 21)
+                       \-> petstoreorderservice            \--(Azure Blob SDK, overwrite)--> order-reservations/<sessionId>.json
+```
+
+| Resource | Name | Notes |
+|---|---|---|
+| Resource group | `module6-rg` (East US) | deleted after the task |
+| Container Apps environment | `module6-env` | PetStore apps + the function app |
+| Function app | `orderitemsreserver-ajit` | **container deployment** `orderitemsreserver:m6`, hosted on Container Apps, HTTP trigger, min 1 replica |
+| Storage account | `ajitjhacloudxm6st2` | Standard_LRS, StorageV2, Hot, HTTPS only, TLS 1.2, no anonymous access |
+| Blob container | `order-reservations` | private; one JSON file per session |
+| Container registry | `ajitjhacloudxacr2` (`permanent_rg`) | shared by all modules |
+| PetStore apps | `petstoreapp` (external), `petstorepetservice`, `petstoreproductservice`, `petstoreorderservice` (internal) | images `:m6` |
+
+### New service: `orderitemsreserver/`
+- `OrderItemsReserverFunction.java` - `@FunctionName("reserve")`, `@HttpTrigger` POST `/api/reserve`. Validates the body,
+  takes the session ID from the order `id` (safe-character check, so it cannot change the blob path), builds the reservation
+  (session ID, email, status, `reservedAt`, `totalItems`, product list) and returns the blob name + eTag.
+- `BlobStorageService.java` - Azure Storage Blob SDK (`azure-storage-blob`), one reused `BlobContainerClient`,
+  `uploadWithResponse` with content type `application/json` and **no request conditions -> overwrite**.
+  Settings: `ORDER_RESERVATIONS_STORAGE` (connection string, app setting) and `ORDER_RESERVATIONS_CONTAINER`.
+- `pom.xml` (Java 21, `azure-functions-java-library`, `azure-storage-blob`, `azure-functions-maven-plugin`), `host.json`,
+  multi-stage `Dockerfile` (Maven build -> `mcr.microsoft.com/azure-functions/java:4-java21`).
+
+### Changes in `petstoreapp`
+- `client/OrderItemsReserverClient.java` - Feign client, URL from `ORDERITEMSRESERVER_URL`.
+- `service/OrderManagementService.java` - after the order service returns the updated order, `reserveOrderItems()` posts it
+  to the function. **Best effort**: errors are logged and tracked, the cart never breaks.
+- `application.yml` - `petstore.service.orderitemsreserver.url` / `.enabled` (`ORDERITEMSRESERVER_ENABLED`).
+
+### Issues found and fixed
+1. `SubscriptionNotFound` on storage account create - `Microsoft.Storage` provider not registered -> `az provider register`.
+2. `wsl docker run -e "...=$CS"` split the connection string at `;` (bash command separator) -> `--env-file`.
+3. Local container stopped with exit code 255 - WSL VM shut down when idle -> keep a `wsl` shell open while testing.
+4. With `MSYS_NO_PATHCONV=1`, Windows `az` got `/c/...` paths -> `cygpath -w`.
+5. `AADSTS530035` (security defaults, MFA required) blocked CLI and portal on the new tenant -> Microsoft Authenticator + two-step verification.
+6. First cart update timed out (`Read timed out` in petstoreapp) - function scaled to zero, Java cold start > Feign 5 s ->
+   `az functionapp config container set --min-replicas 1`.
+
+### Automation: `scripts/deploy-module6.sh`
+```bash
+export MSYS_NO_PATHCONV=1                  # Git Bash on Windows
+./scripts/deploy-module6.sh providers      # register resource providers (new subscription)
+./scripts/deploy-module6.sh acr            # permanent_rg + ACR + docker login
+./scripts/deploy-module6.sh infra          # module6-rg + storage + private container + ACA env
+./scripts/deploy-module6.sh build m6       # build + push 5 images (WSL Docker)
+./scripts/deploy-module6.sh function m6    # function app (container) + app settings + min 1 replica
+./scripts/deploy-module6.sh deploy m6      # 4 PetStore apps with ORDERITEMSRESERVER_URL
+./scripts/deploy-module6.sh test           # sample POST + blob list
+./scripts/deploy-module6.sh verify <id>    # eTag/time/size + JSON of <id>.json
+./scripts/deploy-module6.sh cleanup        # delete module6-rg
+```
