@@ -1,5 +1,7 @@
 package com.chtrembl.petstore.order.model;
 
+import com.azure.spring.data.cosmos.core.mapping.Container;
+import com.azure.spring.data.cosmos.core.mapping.PartitionKey;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -12,6 +14,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
+import org.springframework.data.annotation.Id;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +25,15 @@ import java.util.List;
 @Builder
 @EqualsAndHashCode(exclude = {"products"})
 @Schema(description = "Order entity representing a customer order")
+// Module 7: one Order = one JSON item in Cosmos DB container "orders" (database from spring.cloud.azure.cosmos.database).
+// The container already exists (created with the CLI, partition key /id), so the app must not create it.
+@Container(containerName = "orders", autoCreateContainer = false)
 public class Order {
 
+	// Module 7: the order id (= user session id) is both the Cosmos item "id" and the partition key (/id),
+	// so every read/write of an order is a cheap point operation inside one logical partition.
+	@Id
+	@PartitionKey
 	@NotNull(message = "Order ID cannot be null")
 	@Pattern(
 			regexp = "^[0-9A-Fa-f]{32}$",

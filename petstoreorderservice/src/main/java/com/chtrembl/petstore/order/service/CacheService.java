@@ -13,17 +13,6 @@ public class CacheService {
 
     private final CacheManager cacheManager;
 
-    public int getOrdersCacheSize() {
-        try {
-            org.springframework.cache.concurrent.ConcurrentMapCache mapCache =
-                    (org.springframework.cache.concurrent.ConcurrentMapCache) cacheManager.getCache("orders");
-            return mapCache != null ? mapCache.getNativeCache().size() : 0;
-        } catch (Exception e) {
-            log.warn("Could not get orders cache size: {}", e.getMessage());
-            return 0;
-        }
-    }
-
     // Clear cache every 12 hours (43200000 ms)
     @Scheduled(fixedRate = 43200000)
     public void evictAllCaches() {

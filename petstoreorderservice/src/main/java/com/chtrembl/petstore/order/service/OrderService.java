@@ -1,13 +1,12 @@
 package com.chtrembl.petstore.order.service;
 
+import com.azure.cosmos.models.PartitionKey;
 import com.chtrembl.petstore.order.exception.OrderNotFoundException;
 import com.chtrembl.petstore.order.model.Order;
 import com.chtrembl.petstore.order.model.Product;
+import com.chtrembl.petstore.order.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -18,15 +17,16 @@ import java.util.stream.Collectors;
 @Service
 @Slf4j
 @RequiredArgsConstructor
+// Module 7: orders are stored in Azure Cosmos DB (container "orders", partition key /id)
+// instead of the in-memory "orders" cache. Pattern for every change: point read -> change -> upsert.
 public class OrderService {
 
-    private static final String ORDERS = "orders";
-    private final CacheManager cacheManager;
+    private final OrderRepository orderRepository;
     private final ProductService productService;
 
-    @Cacheable(ORDERS)
+    /** Builds a new, empty order object (not saved yet). */
     public Order createOrder(String orderId) {
-        log.info("Creating new order with id: {} and caching it", orderId);
+        log.info("Creating new order object with id: {}", orderId);
         return Order.builder()
                 .id(orderId)
                 .products(new ArrayList<>())
@@ -43,59 +43,39 @@ public class OrderService {
      * @throws OrderNotFoundException if order does not exist
      */
     public Order getOrderById(String orderId) {
-        log.info("Retrieving order from cache: {}", orderId);
+        log.info("Retrieving order from Cosmos DB: {}", orderId);
 
         // Validate orderId (not covered by Bean Validation for path variables)
         if (orderId == null || orderId.trim().isEmpty()) {
             throw new IllegalArgumentException("Order ID cannot be null or empty");
         }
 
-        // Try to get from cache
-        Cache cache = cacheManager.getCache(ORDERS);
-        if (cache != null) {
-            Cache.ValueWrapper wrapper = cache.get(orderId);
-            if (wrapper != null) {
-                Order cachedOrder = (Order) wrapper.get();
-                if (cachedOrder != null) {
-                    log.info("Found existing order: {}", orderId);
-                    return cachedOrder;
-                }
-            }
-        }
-
-        // Order not found - throw exception instead of creating new one
-        log.warn("Order not found: {}", orderId);
-        throw new OrderNotFoundException("Order with ID " + orderId + " not found");
+        // Point read: id + partition key (both = order id) -> about 1 RU
+        return findOrder(orderId)
+                .orElseThrow(() -> {
+                    log.warn("Order not found: {}", orderId);
+                    return new OrderNotFoundException("Order with ID " + orderId + " not found");
+                });
     }
 
     /**
-     * Gets an existing order or creates a new one if it doesn't exist.
-     * Used internally for order updates.
+     * Gets an existing order from Cosmos DB, or a new empty order object if it doesn't exist.
+     * The new object is NOT saved here: only a real order change (updateOrder) writes to Cosmos DB,
+     * so simply opening the cart page does not create empty items.
      */
     public Order getOrCreateOrder(String orderId) {
         log.info("Getting or creating order: {}", orderId);
 
-        // Try to get from cache first
-        Cache cache = cacheManager.getCache(ORDERS);
-        if (cache != null) {
-            Cache.ValueWrapper wrapper = cache.get(orderId);
-            if (wrapper != null) {
-                Order cachedOrder = (Order) wrapper.get();
-                if (cachedOrder != null) {
-                    log.info("Found existing order for update: {}", orderId);
-                    return cachedOrder;
-                }
-            }
-        }
+        return findOrder(orderId)
+                .map(existing -> {
+                    log.info("Found existing order in Cosmos DB: {}", orderId);
+                    return existing;
+                })
+                .orElseGet(() -> createOrder(orderId));
+    }
 
-        // Create new order if not found
-        log.info("Creating new order for update: {}", orderId);
-        Order newOrder = createOrder(orderId);
-        if (cache != null) {
-            cache.put(orderId, newOrder);
-        }
-
-        return newOrder;
+    private Optional<Order> findOrder(String orderId) {
+        return orderRepository.findById(orderId, new PartitionKey(orderId));
     }
 
     public Order updateOrder(Order order) {
@@ -129,13 +109,18 @@ public class OrderService {
             updateOrderProducts(cachedOrder, order.getProducts());
         }
 
-        // Explicitly update cache
-        Cache cache = cacheManager.getCache(ORDERS);
-        if (cache != null) {
-            cache.put(order.getId(), cachedOrder);
+        // Module 7: denormalize - copy product name/photo into the order BEFORE saving,
+        // so the Cosmos item is complete on its own (no lookup needed to show it later).
+        if (!cachedOrder.getProducts().isEmpty()) {
+            enrichOrderWithProductDetails(cachedOrder, productService.getAvailableProducts());
         }
 
-        return cachedOrder;
+        // Upsert into Cosmos DB: insert if the order id is new, replace if it exists
+        Order savedOrder = orderRepository.save(cachedOrder);
+        log.info("Saved order {} to Cosmos DB (status={}, complete={}, products={})",
+                savedOrder.getId(), savedOrder.getStatus(), savedOrder.getComplete(), savedOrder.getProducts().size());
+
+        return savedOrder;
     }
 
     /**

@@ -12,6 +12,7 @@ public class CacheConfig {
 
     @Bean(name = "cacheManager")
     public CacheManager cacheManager() {
-        return new ConcurrentMapCacheManager("orders", "products");
+        // Module 7: only the product list is cached now; orders live in Azure Cosmos DB
+        return new ConcurrentMapCacheManager("products");
     }
 }

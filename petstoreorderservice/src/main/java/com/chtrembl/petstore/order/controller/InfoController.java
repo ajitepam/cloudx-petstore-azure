@@ -1,7 +1,6 @@
 package com.chtrembl.petstore.order.controller;
 
 import com.chtrembl.petstore.order.model.ContainerEnvironment;
-import com.chtrembl.petstore.order.service.CacheService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -23,7 +22,6 @@ import java.util.Map;
 public class InfoController {
 
     private final ContainerEnvironment containerEnvironment;
-    private final CacheService cacheService;
 
     @Operation(
             summary = "Health check",
@@ -58,7 +56,8 @@ public class InfoController {
                 "service", "order service",
                 "version", containerEnvironment.getAppVersion(),
                 "container", containerEnvironment.getContainerHostName(),
-                "ordersCacheSize", String.valueOf(cacheService.getOrdersCacheSize())
+                // Module 7: orders are no longer in an in-memory cache
+                "ordersStorage", "Azure Cosmos DB (container: orders)"
         );
 
         return ResponseEntity.ok(response);

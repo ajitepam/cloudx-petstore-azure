@@ -1,10 +1,11 @@
-# PetStore on Azure (CloudX Modules 3-6)
+# PetStore on Azure (CloudX Modules 3-7)
 
 Updated PetStore solution used for the EPAM CloudX "Associate MS Azure Developer (Java)" tasks:
 - **Module 3** - Azure App Services
 - **Module 4** - Azure Container Apps (see section below)
 - **Module 5** - Monitoring and Logging with Application Insights
 - **Module 6** - Azure Functions and Blob Storage (OrderItemsReserver)
+- **Module 7** - Databases: Azure Database for PostgreSQL (Pet/Product) + Azure Cosmos DB for NoSQL (Orders)
 
 ---
 
@@ -186,4 +187,65 @@ export MSYS_NO_PATHCONV=1                  # Git Bash on Windows
 ./scripts/deploy-module6.sh test           # sample POST + blob list
 ./scripts/deploy-module6.sh verify <id>    # eTag/time/size + JSON of <id>.json
 ./scripts/deploy-module6.sh cleanup        # delete module6-rg
+```
+
+## Module 7 - Databases (Azure Database for PostgreSQL + Azure Cosmos DB)
+
+The in-memory storage is gone: the **Pet** and **Product** services read from **Azure Database for PostgreSQL Flexible Server**,
+and the **Order** service stores every order as one JSON item in **Azure Cosmos DB for NoSQL**. `petstoreapp` is unchanged.
+
+```
+Browser -> petstoreapp --> petstorepetservice     --(Spring Data JPA, TLS)--> PostgreSQL  petstorepetservice_db
+                       --> petstoreproductservice --(Spring Data JPA, TLS)--> PostgreSQL  petstoreproductservice_db
+                       --> petstoreorderservice   --(Spring Data Cosmos)----> Cosmos DB   petstore / orders (pk /id)
+```
+
+| Resource | Name | Notes |
+|---|---|---|
+| Resource group | `module7-rg` | deleted after the task |
+| PostgreSQL Flexible Server | `ajitjha-m7-pg` (Central US) | Burstable B1ms, 32 GB, PostgreSQL 16, public access + "allow Azure services" rule, TLS required; DBs `petstorepetservice_db`, `petstoreproductservice_db` (course DDL/DML scripts) |
+| Cosmos DB account | `ajitjha-m7-cosmos` (Central US) | API for NoSQL, free tier, Session consistency, provisioned throughput |
+| Cosmos database / container | `petstore` / `orders` | shared 400 RU/s; partition key `/id` (= order id = user session id) |
+| Container Apps environment | `module7-env` | no Log Analytics (`--logs-destination none`) |
+| PetStore apps | `petstoreapp` (external, `:m6`), `petstorepetservice`, `petstoreproductservice` (`:m7`), `petstoreorderservice` (`:m7.1`) | back-ends internal; secrets `pg-password`, `cosmos-key` |
+| Container registry | `ajitjhacloudxacr2` (`permanent_rg`) | shared by all modules |
+
+### Pet + Product services (PostgreSQL)
+- `pom.xml` - `spring-boot-starter-data-jpa` + `org.postgresql:postgresql` (runtime).
+- `application.yml` - `spring.datasource.url/username/password` from `PETSTORE{PET,PRODUCT}SERVICE_DB_*` (password has no default),
+  `jpa.open-in-view=false`, `hibernate.ddl-auto=validate` (the course scripts own the schema); the `data:` list was removed.
+- `model/Pet|Product`, `Category`, `Tag` - JPA entities: `@ManyToOne(LAZY)` category, `@ManyToMany(LAZY)` tags via `pet_tag` / `product_tag`,
+  `@Column(name = "photourl")` (unquoted DDL identifier is folded to lowercase), Lombok `@Getter/@Setter` instead of `@Data`.
+- `model/*StatusConverter` - `AttributeConverter` for the lowercase `available/pending/sold` values.
+- `repository/*Repository` - `JpaRepository` + derived queries (`findAllByOrderByIdAsc`, `findByStatusInOrderByIdAsc`, `findById`)
+  with `@EntityGraph({"category","tags"})` -> one SQL query with joins (no N+1).
+- `service/*Service` - repository instead of `DataPreload`, `@Transactional(readOnly = true)`; `DataPreload` deleted.
+
+### Order service (Cosmos DB)
+- `pom.xml` - `spring-cloud-azure-starter-data-cosmos` + BOM `spring-cloud-azure-dependencies` **6.6.0** (6.x targets Spring Boot 3.5; 7.x needs Boot 4).
+- `application.yml` - `spring.cloud.azure.cosmos.endpoint/key/database` from `PETSTOREORDERSERVICE_COSMOS_*` (key = Container Apps secret).
+- `model/Order` - `@Container(containerName = "orders", autoCreateContainer = false)`, `@Id` + `@PartitionKey` on `id`.
+- `repository/OrderRepository` - `CosmosRepository<Order, String>`: `findById(id, new PartitionKey(id))` = point read, `save` = upsert.
+- `service/OrderService` - cache replaced by **point read -> change -> upsert**; GET never creates data; product name/photo are
+  **denormalized** into the order before saving (`:m7.1`); only the product list is still cached.
+
+### Issues found and fixed
+1. `The location is restricted from performing this operation` (PostgreSQL in eastus/eastus2, free subscription) -> region fallback loop -> `centralus`; Cosmos + ACA env in the same region.
+2. Azure CLI flag changes: `--high-availability` not accepted (HA is off by default), `firewall-rule ... --server-name`, `db create --name`.
+3. `psql -c "\dt"` -> `syntax error at or near "dt"`: `wsl <cmd>` runs through a Linux shell that removes `\` from unquoted args -> `wsl -e`.
+4. Local containers stopped (exit 255) - WSL shut down when idle -> keep a second `wsl` window open.
+5. Lost lines in a long pasted `az containerapp create` -> missing env var fixed with `az containerapp update --set-env-vars` (new revision).
+6. Order items stored `name/photoURL = null` (enrichment ran after save, response only) -> enrich before `save()` (denormalization), image `:m7.1`.
+
+### Automation: `scripts/deploy-module7.sh`
+```bash
+export MSYS_NO_PATHCONV=1                   # Git Bash on Windows
+./scripts/deploy-module7.sh providers       # DBforPostgreSQL, DocumentDB, App, ContainerRegistry
+./scripts/deploy-module7.sh infra           # RG + PostgreSQL (region fallback) + 2 DBs + Cosmos (free tier) + petstore/orders + ACA env
+./scripts/deploy-module7.sh schema          # course DDL/DML via psql, temporary single-IP firewall rule (removed after)
+./scripts/deploy-module7.sh build m7        # build + push pet/product/order images (WSL Docker)
+ORDER_TAG=m7.1 ./scripts/deploy-module7.sh deploy m7   # 4 Container Apps with secrets
+./scripts/deploy-module7.sh verify          # settings + start-up log lines (secrets by name only)
+./scripts/deploy-module7.sh pause | resume  # stop/start PostgreSQL + scale apps 0/1
+./scripts/deploy-module7.sh cleanup         # delete module7-rg
 ```

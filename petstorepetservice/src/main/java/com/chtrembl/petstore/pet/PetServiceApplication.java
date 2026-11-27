@@ -1,7 +1,6 @@
 package com.chtrembl.petstore.pet;
 
 import com.chtrembl.petstore.pet.model.ContainerEnvironment;
-import com.chtrembl.petstore.pet.model.DataPreload;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.ExitCodeGenerator;
 import com.microsoft.applicationinsights.attach.ApplicationInsights;
@@ -15,11 +14,6 @@ public class PetServiceApplication implements CommandLineRunner {
 	@Bean
 	public ContainerEnvironment containerEnvvironment() {
 		return new ContainerEnvironment();
-	}
-
-	@Bean
-	public DataPreload dataPreload() {
-		return new DataPreload();
 	}
 
 	@Override
