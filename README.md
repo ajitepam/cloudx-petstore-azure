@@ -249,3 +249,56 @@ ORDER_TAG=m7.1 ./scripts/deploy-module7.sh deploy m7   # 4 Container Apps with s
 ./scripts/deploy-module7.sh pause | resume  # stop/start PostgreSQL + scale apps 0/1
 ./scripts/deploy-module7.sh cleanup         # delete module7-rg
 ```
+
+## Module 8 - Azure Key Vault (database credentials via managed identity)
+
+The PostgreSQL **URL, username and password** of the Pet and Product services now live only in **Azure Key Vault**.
+Each of the two apps has a **system-assigned managed identity**; a **Key Vault access policy** lets it read secrets.
+Container Apps resolves the secrets at revision start, so **no code changed**: `application.yml` already reads
+`spring.datasource.url/username/password` from `PETSTORE{PET,PRODUCT}SERVICE_DB_*`.
+
+```
+petstorepetservice     env PETSTOREPETSERVICE_DB_URL      = secretref:petservice-db-url
+  (system identity)        app secret petservice-db-url   = keyvaultref:https://ajitjha-m8-kv.vault.azure.net/secrets/petservice-db-url,identityref:system
+                                                               |  Entra ID token of the app's managed identity
+                                                               v
+                       Key Vault ajitjha-m8-kv (access policies)  -- policy: secrets get,list --> value --> HikariCP --> PostgreSQL
+(same for ..._USERNAME / ..._PASSWORD and for petstoreproductservice with productservice-db-*)
+```
+
+| Resource | Name | Notes |
+|---|---|---|
+| Resource group | `module8-rg` | deleted after the task |
+| Key Vault | `ajitjha-m8-kv` (Central US) | Standard, **access-policy model** (`--enable-rbac-authorization false`; new vaults default to RBAC), soft delete 7 days, no purge protection |
+| Secrets | `petservice-db-url/-username/-password`, `productservice-db-url/-username/-password` | content types `jdbc-url` / `username` / `password`; referenced by **versionless** URI (latest version) |
+| Managed identities | system-assigned on `petstorepetservice`, `petstoreproductservice` | access policy: secrets **get, list** only (least privilege) |
+| PostgreSQL / Cosmos / ACA env / apps | `ajitjha-m8-pg`, `ajitjha-m8-cosmos`, `module8-env`, 4 apps | Module 7 stack recreated with `deploy-module7.sh` (images `m7`, order `m7.1`, web `m6`) |
+
+### What changed
+- **Code:** nothing (the env-var based `application.yml` from Module 7 is reused as is).
+- **Container Apps config:** app secrets are Key Vault references (`keyvaultref:<uri>,identityref:system`), the three DB env vars are
+  `secretref:` entries, the old plain secret `pg-password` was removed -> a new revision per app (`--0000001`), Healthy,
+  log `HikariPool-1 - Added connection ... Start completed`.
+- `scripts/deploy-module7.sh` - two bug fixes found while recreating the stack (see below).
+- `scripts/deploy-module8.sh` - new automation script.
+
+### Issues found and fixed
+1. `password authentication failed for user "pgadmin"` on a fresh setup: `pass=$(pg_pass)` captured the `log` message printed by
+   `pg_pass` (stdout) together with the password, so the server got "message + password" -> password reset to the file value;
+   fix: `log` writes to **stderr**.
+2. The temporary firewall rule stayed after that failure: `trap ... RETURN` does not run when `set -e` exits the script -> `trap ... EXIT`.
+3. A long multi-line paste (loop with `\` continuations) arrived out of order in Git Bash (`syntax error near unexpected token 'do'`),
+   nothing was changed -> single-line commands per app.
+4. Portal UI: Container App *Identity* is under **Security**, not Settings.
+
+### Automation: `scripts/deploy-module8.sh` (idempotent)
+```bash
+export MSYS_NO_PATHCONV=1                   # Git Bash on Windows
+./scripts/deploy-module8.sh providers       # KeyVault, ManagedIdentity, App, DBforPostgreSQL, DocumentDB, ContainerRegistry
+./scripts/deploy-module8.sh base            # Module 7 stack in module8-rg (infra + schema + deploy via deploy-module7.sh)
+./scripts/deploy-module8.sh all             # keyvault + secrets + identity + wire + verify (a second run changes nothing)
+./scripts/deploy-module8.sh verify          # vault, policies, secret URIs, identities, app secrets, env vars, revisions, Hikari lines
+./scripts/deploy-module8.sh pause | resume  # stop/start PostgreSQL + scale apps 0/1
+./scripts/deploy-module8.sh cleanup         # delete module8-rg, then:
+./scripts/deploy-module8.sh purge           # purge the soft-deleted vault (frees the name)
+```

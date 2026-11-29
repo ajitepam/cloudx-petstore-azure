@@ -51,7 +51,7 @@ WEB=petstoreapp
 WEB_TAG="${WEB_TAG:-m6}"                             # petstoreapp code is unchanged in Module 7
 TAGS="course=cloudx module=7 owner=ajit"
 
-log()  { echo -e "\n==> $*"; }
+log()  { echo -e "\n==> $*" >&2; }                # stderr: never captured by $( ) (pg_pass bug found in Module 8)
 tsv()  { "$@" -o tsv | tr -d '\r'; }                 # Windows az adds \r - strip it before using a value
 exists_app() { az containerapp show -n "$1" -g "$RG" -o none 2>/dev/null; }
 fqdn() { tsv az containerapp show -n "$1" -g "$RG" --query properties.configuration.ingress.fqdn; }
@@ -129,7 +129,7 @@ schema() {
   log "Temporary firewall rule for this PC ($ip)"
   az postgres flexible-server firewall-rule create -g "$RG" --server-name "$PG" --name allow-script-pc \
     --start-ip-address "$ip" --end-ip-address "$ip" -o none
-  trap 'az postgres flexible-server firewall-rule delete -g "$RG" --server-name "$PG" --name allow-script-pc --yes -o none; echo "Temporary firewall rule removed"' RETURN
+  trap 'az postgres flexible-server firewall-rule delete -g "$RG" --server-name "$PG" --name allow-script-pc --yes -o none; echo "Temporary firewall rule removed"' EXIT   # EXIT: also runs when set -e stops the script
   conn="host=$(pg_host) port=5432 user=$PG_ADMIN sslmode=require"
   $DOCKER start "$PSQL_CONTAINER" >/dev/null 2>&1 || $DOCKER run -d --name "$PSQL_CONTAINER" -e POSTGRES_PASSWORD=unused postgres:16-alpine >/dev/null
   for pair in "$PET_DB:petservice.sql:pet" "$PRODUCT_DB:productservice.sql:product"; do
