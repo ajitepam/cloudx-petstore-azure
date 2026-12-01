@@ -1,4 +1,4 @@
-# PetStore on Azure (CloudX Modules 3-7)
+# PetStore on Azure (CloudX Modules 3-9)
 
 Updated PetStore solution used for the EPAM CloudX "Associate MS Azure Developer (Java)" tasks:
 - **Module 3** - Azure App Services
@@ -302,3 +302,62 @@ export MSYS_NO_PATHCONV=1                   # Git Bash on Windows
 ./scripts/deploy-module8.sh cleanup         # delete module8-rg, then:
 ./scripts/deploy-module8.sh purge           # purge the soft-deleted vault (frees the name)
 ```
+
+## Module 9 - Service Bus + Service Bus trigger Function + Logic Apps fallback
+
+Cart updates no longer call the OrderItemsReserver function over HTTP. The **Order Service** publishes every saved order to an
+**Azure Service Bus queue**; the function is a **Service Bus Trigger Azure Function** (Java 21, container on Container Apps) that
+uploads `<sessionId>.json` to Blob Storage with a **retry policy (1 try + 3 retries)**. If all attempts fail, the message goes to the
+**dead-letter queue (DLQ)**, where a **Logic App** picks it up and emails the manager with the order details.
+
+```
+petstoreapp --HTTP--> petstoreorderservice --save--> Cosmos DB
+                          | after save: ServiceBusSenderClient (Send-only key)
+                          v
+              Service Bus ajitjha-m9-bus (Basic) / queue orderitems  (maxDeliveryCount 1, lock 1 min, TTL 1 day, DLQ on expiry)
+                          | @ServiceBusQueueTrigger (Listen-only key)
+                          v
+              Function ajitjha-m9-reserver (orderitemsreserver:m9.1, Functions on Container Apps)
+                 build JSON -> upload <sessionId>.json (overwrite)  -- UploadRetryPolicy: 1 try + 3 retries (2 s, 4 s, 8 s)
+                          | success: message completed                | all 4 tries failed: throw -> abandon -> DLQ
+                          v                                           v
+              Storage ajitjham9st / order-reservations        orderitems/$deadletterqueue
+                                                                      | Logic App ajitjha-m9-dlq-alert (peek-lock, every 1 min)
+                                                                      v
+                                                    ACS Email "Send email" -> manager  ->  Complete the DLQ message
+```
+
+| Resource | Name | Notes |
+|---|---|---|
+| Service Bus namespace / queue | `ajitjha-m9-bus` / `orderitems` | Basic tier; queue SAS policies `petstore-send` (Send), `reserver-listen` (Listen); namespace policy `logicapp-listen-ns` (Listen) for the Logic Apps connector |
+| Function app | `ajitjha-m9-reserver` | Functions on Container Apps (`kind: functionapp,linux,container,azurecontainerapps`), image `orderitemsreserver:m9.1`, App Insights for logs |
+| Storage | `ajitjham9st` / `order-reservations` | one blob per session, overwritten on each cart update |
+| Logic App | `ajitjha-m9-dlq-alert` | Consumption; definition in `logicapp/dlq-alert-workflow.json` |
+| Email | `ajitjha-m9-acs` + `ajitjha-m9-email` | Azure Communication Services Email, Azure-managed sender domain `DoNotReply@<guid>.azurecomm.net` |
+| Base stack | `ajitjha-m9-pg`, `ajitjha-m9-cosmos`, `module9-env`, 4 apps | recreated with `deploy-module7.sh`; order service `m9.1`, petstoreapp `m9` |
+
+### What changed
+- `orderitemsreserver`: `@HttpTrigger` -> `@ServiceBusQueueTrigger(queueName = "orderitems", connection = "ServiceBusConnection")`;
+  new `UploadRetryPolicy` (1 try + `UPLOAD_MAX_RETRIES`=3 retries, backoff `UPLOAD_RETRY_DELAY_MS`=2000 doubling, every attempt logged);
+  Storage SDK retries switched off (`maxTries = 1`) so the policy is explicit; invalid messages (bad JSON / session ID) are not retried;
+  `host.json` `autoCompleteMessages: true` (return = complete, throw = abandon -> DLQ because `maxDeliveryCount = 1`).
+- `petstoreorderservice`: `spring-cloud-azure-starter-servicebus` (BOM 6.6.0); `OrderItemsPublisher` sends the saved order
+  (contentType `application/json`, subject `order-updated`, properties `sessionId`, `productCount`) right after `orderRepository.save()`;
+  config `spring.cloud.azure.servicebus.producer.*`, disabled by default (`PETSTOREORDERSERVICE_SERVICEBUS_ENABLED`).
+- `petstoreapp`: Module 6 Feign client `OrderItemsReserverClient` and `ORDERITEMSRESERVER_*` settings removed.
+
+### Issues found and fixed
+1. Service Bus namespace name `ajitjha-m9-sb` rejected: the `-sb` suffix is reserved -> `ajitjha-m9-bus` (always run `az servicebus namespace exists`).
+2. Function listener "unable to start": app created before the `ServiceBusConnection` setting existed (App Insights `innermostMessage`).
+3. Order Service opened receiver clients too: the global `spring.cloud.azure.servicebus.entity-name` also triggers consumer auto-config -> `producer.entity-name/entity-type`.
+4. Logic App trigger `BadRequest`: the Logic Apps Service Bus connector rejects queue-level connection strings (`EntityPath`) -> namespace-level Listen policy; the connection was replaced with a REST `PUT` (`parameterValueSet: connectionstringauth`).
+5. "Complete the message" failed (`No session available ...`): the action had `sessionId: None` -> removed; the designer did not save the edit, so the workflow is now managed as JSON (`az rest PUT`).
+6. Outlook.com connector `429 Too many requests` after the retry loop ran overnight (Outlook.com daily limit for an unverified account) -> switched to **Azure Communication Services Email**.
+7. Retry log lines contained the raw XML error body -> `shortMessage()` extracts `<Code>` (`Status code 404, ContainerNotFound`).
+
+### How to test
+- Happy path: add products in one browser session -> one blob `<sessionId>.json`, eTag changes on every cart update.
+- Failure path: `az functionapp config appsettings set -n ajitjha-m9-reserver -g module9-rg --settings ORDER_RESERVATIONS_CONTAINER=missing-container`,
+  enable the Logic App, update the cart -> App Insights shows attempts 1/4..4/4 -> DLQ -> Logic App run -> email; then restore `order-reservations`.
+
+CLI automation (optional item) was not scripted for this module; every command used is listed in the module notes.

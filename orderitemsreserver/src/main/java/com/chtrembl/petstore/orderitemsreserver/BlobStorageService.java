@@ -9,6 +9,10 @@ import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.models.BlobHttpHeaders;
 import com.azure.storage.blob.models.BlockBlobItem;
 import com.azure.storage.blob.options.BlobParallelUploadOptions;
+import com.azure.storage.common.policy.RequestRetryOptions;
+import com.azure.storage.common.policy.RetryPolicyType;
+
+import java.time.Duration;
 
 /**
  * Module 6: Blob upload with the Azure Storage SDK for Java.
@@ -16,6 +20,10 @@ import com.azure.storage.blob.options.BlobParallelUploadOptions;
  *   ORDER_RESERVATIONS_STORAGE   - storage account connection string (stored as a secret)
  *   ORDER_RESERVATIONS_CONTAINER - blob container name (default: order-reservations)
  * The client is created once and reused (clients are thread-safe and keep HTTP connections open).
+ *
+ * Module 9: the SDK's own retries are switched off (maxTries = 1, 10 s timeout per try), because
+ * UploadRetryPolicy is THE retry policy (1 try + 3 retries). Otherwise every one of our attempts would
+ * hide up to 4 SDK tries (16 requests in total) and the "3 retries" would not be visible in the logs.
  */
 public final class BlobStorageService {
 
@@ -32,6 +40,7 @@ public final class BlobStorageService {
 
         BlobServiceClient serviceClient = new BlobServiceClientBuilder()
                 .connectionString(connectionString)
+                .retryOptions(new RequestRetryOptions(RetryPolicyType.FIXED, 1, Duration.ofSeconds(10), null, null, null))
                 .buildClient();
         this.containerClient = serviceClient.getBlobContainerClient(containerName);
     }

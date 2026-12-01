@@ -23,6 +23,8 @@ public class OrderService {
 
     private final OrderRepository orderRepository;
     private final ProductService productService;
+    // Module 9: publishes every saved order to Service Bus (queue "orderitems") for OrderItemsReserver
+    private final OrderItemsPublisher orderItemsPublisher;
 
     /** Builds a new, empty order object (not saved yet). */
     public Order createOrder(String orderId) {
@@ -119,6 +121,10 @@ public class OrderService {
         Order savedOrder = orderRepository.save(cachedOrder);
         log.info("Saved order {} to Cosmos DB (status={}, complete={}, products={})",
                 savedOrder.getId(), savedOrder.getStatus(), savedOrder.getComplete(), savedOrder.getProducts().size());
+
+        // Module 9: only AFTER a successful save, send the complete order (details + product list)
+        // to the Service Bus queue. OrderItemsReserver turns it into {sessionId}.json in Blob Storage.
+        orderItemsPublisher.publish(savedOrder);
 
         return savedOrder;
     }

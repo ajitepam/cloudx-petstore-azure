@@ -8,6 +8,17 @@ spring:
         endpoint: ${PETSTOREORDERSERVICE_COSMOS_ENDPOINT:}
         key: ${PETSTOREORDERSERVICE_COSMOS_KEY:}
         database: ${PETSTOREORDERSERVICE_COSMOS_DATABASE:petstore}
+      # Module 9: Azure Service Bus producer -> ServiceBusSenderClient bean for queue "orderitems".
+      # Connection string = queue-level SAS policy with Send right only (petstore-send), stored as a secret.
+      # Off by default so the service still starts without Service Bus (local runs).
+      # producer.* (not the global entity-name) so that ONLY a sender is created - the global
+      # entity-name also auto-creates receiver clients, which this service must not have.
+      servicebus:
+        enabled: ${PETSTOREORDERSERVICE_SERVICEBUS_ENABLED:false}
+        connection-string: ${PETSTOREORDERSERVICE_SERVICEBUS_CONNECTION_STRING:}
+        producer:
+          entity-name: ${PETSTOREORDERSERVICE_SERVICEBUS_QUEUE:orderitems}
+          entity-type: queue
 server:
   port: ${PETSTOREORDERSERVICE_SERVER_PORT:8080}
 

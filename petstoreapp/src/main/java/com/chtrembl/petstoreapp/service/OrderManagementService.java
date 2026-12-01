@@ -1,6 +1,5 @@
 package com.chtrembl.petstoreapp.service;
 
-import com.chtrembl.petstoreapp.client.OrderItemsReserverClient;
 import com.chtrembl.petstoreapp.client.OrderServiceClient;
 import com.chtrembl.petstoreapp.exception.OrderServiceException;
 import com.chtrembl.petstoreapp.model.Order;
@@ -13,7 +12,6 @@ import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -32,11 +30,8 @@ public class OrderManagementService {
 
     private final User sessionUser;
     private final OrderServiceClient orderServiceClient;
-    // Module 6: OrderItemsReserver Azure Function client
-    private final OrderItemsReserverClient orderItemsReserverClient;
-
-    @Value("${petstore.service.orderitemsreserver.enabled:true}")
-    private boolean orderItemsReserverEnabled;
+    // Module 9: the direct HTTP call to OrderItemsReserver (Module 6) was removed. PetStoreOrderService now
+    // sends every saved order to the Azure Service Bus queue "orderitems", and the function is triggered from there.
 
     public void updateOrder(long productId, int quantity, boolean completeOrder) {
         MDC.put(OPERATION, "updateOrder");
@@ -55,9 +50,6 @@ public class OrderManagementService {
 
             Order resultOrder = orderServiceClient.createOrUpdateOrder(orderJSON);
             log.info("Successfully updated order: {}", resultOrder);
-
-            // Module 6: send the full, updated order to OrderItemsReserver (best effort)
-            reserveOrderItems(resultOrder);
 
         } catch (FeignException fe) {
             log.error("Unable to update order via Feign client: HTTP {} - {}", fe.status(), fe.getMessage(), fe);
@@ -104,27 +96,6 @@ public class OrderManagementService {
         } finally {
             MDC.remove(OPERATION);
             MDC.remove(ORDER_ID);
-        }
-    }
-
-    /**
-     * Module 6: calls the OrderItemsReserver Azure Function over HTTP with the full order
-     * (order details + product list). The function uploads it to Blob Storage as {sessionId}.json,
-     * overwriting the file on every cart update in the same session.
-     * Best effort: a failure here is logged and never breaks the shopping cart.
-     */
-    private void reserveOrderItems(Order order) {
-        if (!orderItemsReserverEnabled || order == null) {
-            return;
-        }
-        try {
-            String reservationJson = serializeOrder(order);
-            String response = orderItemsReserverClient.reserve(reservationJson);
-            log.info("OrderItemsReserver accepted order {}: {}", order.getId(), response);
-        } catch (Exception e) {
-            log.warn("OrderItemsReserver call failed for order {} (cart update still succeeded): {}",
-                    order.getId(), e.getMessage());
-            this.sessionUser.getTelemetryClient().trackException(e);
         }
     }
 

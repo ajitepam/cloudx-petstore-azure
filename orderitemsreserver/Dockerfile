@@ -1,4 +1,4 @@
-# Module 6: OrderItemsReserver - Azure Function (Java 21) packaged as a container
+# Module 6/9: OrderItemsReserver - Azure Function (Java 21, Service Bus trigger since Module 9) packaged as a container
 # Stage 1: build with Maven (no Java/Maven needed on the laptop)
 FROM maven:3.9.9-eclipse-temurin-21-alpine AS build
 WORKDIR /app

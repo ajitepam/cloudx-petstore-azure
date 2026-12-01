@@ -5,23 +5,26 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.microsoft.azure.functions.ExecutionContext;
-import com.microsoft.azure.functions.HttpMethod;
-import com.microsoft.azure.functions.HttpRequestMessage;
-import com.microsoft.azure.functions.HttpResponseMessage;
-import com.microsoft.azure.functions.HttpStatus;
-import com.microsoft.azure.functions.annotation.AuthorizationLevel;
 import com.microsoft.azure.functions.annotation.FunctionName;
-import com.microsoft.azure.functions.annotation.HttpTrigger;
+import com.microsoft.azure.functions.annotation.ServiceBusQueueTrigger;
 
 import java.time.Instant;
-import java.util.Optional;
+import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
- * Module 6: OrderItemsReserver.
- * HTTP trigger: PetStoreApp POSTs the current order (full cart) after every cart update.
- * The function builds an order request and uploads it to Blob Storage as {sessionId}.json.
- * Same session ID = same blob name = the file is overwritten on every update.
+ * Module 9: OrderItemsReserver with a Service Bus QUEUE trigger (Module 6 used an HTTP trigger).
+ * PetStoreOrderService sends the saved order (full cart) to queue "orderitems" after every cart update.
+ * The Functions host receives the message in peek-lock mode and calls this method with the body.
+ * The function builds an order request and uploads it to Blob Storage as {sessionId}.json
+ * (same session ID = same blob name = the file is overwritten on every update).
+ *
+ * Settlement (host.json "autoCompleteMessages": true):
+ *   method returns normally -> message COMPLETED (removed from the queue)
+ *   method throws           -> message ABANDONED; queue maxDeliveryCount = 1 -> message moves to the DLQ,
+ *                              where the Logic App picks it up and emails the manager.
+ *
+ * App setting "ServiceBusConnection" = connection string of the queue's Listen-only policy (reserver-listen).
  */
 public class OrderItemsReserverFunction {
 
@@ -30,60 +33,42 @@ public class OrderItemsReserverFunction {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @FunctionName("reserve")
-    public HttpResponseMessage reserve(
-            @HttpTrigger(name = "req",
-                    methods = {HttpMethod.POST},
-                    route = "reserve",
-                    authLevel = AuthorizationLevel.ANONYMOUS)
-            HttpRequestMessage<Optional<String>> request,
+    public void reserve(
+            @ServiceBusQueueTrigger(name = "message",
+                    queueName = "orderitems",
+                    connection = "ServiceBusConnection")
+            String message,
             final ExecutionContext context) {
 
-        String body = request.getBody().orElse("");
-        if (body.isBlank()) {
-            return badRequest(request, "Request body is empty; expected the order JSON");
-        }
+        Logger log = context.getLogger();
 
+        // 1) Validate. A broken message will never succeed, so it is NOT retried:
+        //    throwing here sends it straight to the DLQ (and to the manager by email).
         JsonNode order;
         try {
-            order = MAPPER.readTree(body);
+            order = MAPPER.readTree(message);
         } catch (Exception e) {
-            return badRequest(request, "Request body is not valid JSON");
+            throw new IllegalArgumentException("Message body is not valid JSON; no retry, message goes to the DLQ", e);
         }
 
         // In PetStore the order id IS the HTTP session id.
         String sessionId = order.path("id").asText("");
         if (!SAFE_SESSION_ID.matcher(sessionId).matches()) {
-            return badRequest(request, "Order 'id' (session ID) is missing or has invalid characters");
+            throw new IllegalArgumentException("Order 'id' (session ID) is missing or invalid; no retry, message goes to the DLQ");
         }
+        String blobName = sessionId + ".json";
+        log.info(String.format("OrderItemsReserver: received order update for session %s (%d products)",
+                sessionId, order.path("products").size()));
 
-        try {
-            String reservationJson = buildReservation(order, sessionId);
-            String blobName = sessionId + ".json";
+        // 2) Build the order request + upload it, with the retry policy (1 try + up to 3 retries).
+        //    If every attempt fails, UploadFailedException is thrown -> message abandoned -> DLQ.
+        BlobUploadResult result = UploadRetryPolicy.fromEnvironment().execute(
+                "upload " + blobName,
+                () -> BlobStorageService.getInstance().uploadJson(blobName, buildReservation(order, sessionId)),
+                log);
 
-            BlobUploadResult result = BlobStorageService.getInstance().uploadJson(blobName, reservationJson);
-
-            context.getLogger().info(String.format(
-                    "OrderItemsReserver: uploaded %s (%d bytes, eTag %s) for session %s",
-                    blobName, reservationJson.length(), result.eTag(), sessionId));
-
-            ObjectNode response = MAPPER.createObjectNode();
-            response.put("sessionId", sessionId);
-            response.put("container", result.container());
-            response.put("blobName", blobName);
-            response.put("eTag", result.eTag());
-            response.put("lastModified", result.lastModified());
-            return request.createResponseBuilder(HttpStatus.OK)
-                    .header("Content-Type", "application/json")
-                    .body(response.toString())
-                    .build();
-        } catch (Exception e) {
-            context.getLogger().severe("OrderItemsReserver: upload failed for session "
-                    + sessionId + ": " + e.getMessage());
-            return request.createResponseBuilder(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .header("Content-Type", "application/json")
-                    .body("{\"error\":\"Failed to store order reservation\"}")
-                    .build();
-        }
+        log.info(String.format("OrderItemsReserver: uploaded %s/%s (eTag %s) for session %s",
+                result.container(), blobName, result.eTag(), sessionId));
     }
 
     /** Order request = order details + product list (+ when it was generated and total item count). */
@@ -113,14 +98,5 @@ public class OrderItemsReserverFunction {
         reservation.set("products", products);
 
         return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(reservation);
-    }
-
-    private static HttpResponseMessage badRequest(HttpRequestMessage<Optional<String>> request, String message) {
-        ObjectNode error = MAPPER.createObjectNode();
-        error.put("error", message);
-        return request.createResponseBuilder(HttpStatus.BAD_REQUEST)
-                .header("Content-Type", "application/json")
-                .body(error.toString())
-                .build();
     }
 }

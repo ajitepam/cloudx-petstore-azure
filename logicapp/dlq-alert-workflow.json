@@ -1,0 +1,118 @@
+{
+  "_comment": "Module 9 - Logic App ajitjha-m9-dlq-alert (Consumption). Fallback: Service Bus DLQ of queue orderitems -> email to manager (Azure Communication Services Email) -> complete the DLQ message. No secrets here: connections are references to Microsoft.Web/connections resources (servicebus = namespace-level Listen policy, acsemail = ACS connection string). Deploy: az rest --method put --url https://management.azure.com/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Logic/workflows/<name>?api-version=2016-06-01 --body @<this file> (after creating both connections).",
+  "location": "centralus",
+  "properties": {
+    "state": "Disabled",
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "actions": {
+        "Complete_the_message_in_a_queue": {
+          "inputs": {
+            "host": {
+              "connection": {
+                "name": "@parameters('$connections')['servicebus']['connectionId']"
+              }
+            },
+            "method": "delete",
+            "path": "/@{encodeURIComponent(encodeURIComponent('orderitems'))}/messages/complete",
+            "queries": {
+              "lockToken": "@triggerBody()?['LockToken']",
+              "queueType": "DeadLetter"
+            }
+          },
+          "runAfter": {
+            "Send_email_to_manager": [
+              "Succeeded"
+            ]
+          },
+          "type": "ApiConnection"
+        },
+        "Send_email_to_manager": {
+          "type": "ApiConnection",
+          "runAfter": {},
+          "inputs": {
+            "host": {
+              "connection": {
+                "name": "@parameters('$connections')['acsemail']['connectionId']"
+              }
+            },
+            "method": "post",
+            "path": "/emails:sendGAVersion",
+            "queries": {
+              "api-version": "2023-03-31"
+            },
+            "body": {
+              "senderAddress": "DoNotReply@562df991-3d1f-437a-9cfb-aa26205364b6.azurecomm.net",
+              "recipients": {
+                "to": [
+                  {
+                    "address": "technicalkingoct27@outlook.com"
+                  },
+                  {
+                    "address": "technicalkingoct27@gmail.com"
+                  }
+                ]
+              },
+              "content": {
+                "subject": "PetStore: order reservation FAILED - session @{coalesce(triggerBody()?['Properties']?['sessionId'], 'see JSON below')}",
+                "html": "<p><b>An order could not be stored in Blob Storage</b> after 1 try + 3 retries (OrderItemsReserver function). Please process this order manually.</p><p>Session ID: <b>@{coalesce(triggerBody()?['Properties']?['sessionId'], 'see JSON below')}</b><br>Products in the order: @{coalesce(triggerBody()?['Properties']?['productCount'], 'see JSON below')}<br>Dead-letter reason: @{triggerBody()?['Properties']?['DeadLetterReason']}<br>Details: @{triggerBody()?['Properties']?['DeadLetterErrorDescription']}<br>Delivery count: @{triggerBody()?['Properties']?['DeliveryCount']}<br>Message ID: @{triggerBody()?['MessageId']}<br>Enqueued (UTC): @{triggerBody()?['Properties']?['EnqueuedTimeUtc']}</p><p>Order details (JSON):</p><pre>@{base64ToString(triggerBody()?['ContentData'])}</pre>"
+              },
+              "importance": "High"
+            }
+          }
+        }
+      },
+      "contentVersion": "1.0.0.0",
+      "outputs": {},
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        }
+      },
+      "triggers": {
+        "When_a_message_is_received_in_a_queue_(peek-lock)": {
+          "evaluatedRecurrence": {
+            "frequency": "Minute",
+            "interval": 1
+          },
+          "inputs": {
+            "host": {
+              "connection": {
+                "name": "@parameters('$connections')['servicebus']['connectionId']"
+              }
+            },
+            "method": "get",
+            "path": "/@{encodeURIComponent(encodeURIComponent('orderitems'))}/messages/head/peek",
+            "queries": {
+              "queueType": "DeadLetter",
+              "sessionId": "None"
+            }
+          },
+          "recurrence": {
+            "frequency": "Minute",
+            "interval": 1
+          },
+          "type": "ApiConnection"
+        }
+      }
+    },
+    "parameters": {
+      "$connections": {
+        "value": {
+          "servicebus": {
+            "connectionId": "/subscriptions/26fdfefa-6a34-4af5-8e8e-222034d6b31e/resourceGroups/module9-rg/providers/Microsoft.Web/connections/servicebus",
+            "connectionName": "servicebus",
+            "connectionProperties": {},
+            "id": "/subscriptions/26fdfefa-6a34-4af5-8e8e-222034d6b31e/providers/Microsoft.Web/locations/centralus/managedApis/servicebus"
+          },
+          "acsemail": {
+            "connectionId": "/subscriptions/26fdfefa-6a34-4af5-8e8e-222034d6b31e/resourceGroups/module9-rg/providers/Microsoft.Web/connections/acsemail",
+            "connectionName": "acsemail",
+            "id": "/subscriptions/26fdfefa-6a34-4af5-8e8e-222034d6b31e/providers/Microsoft.Web/locations/centralus/managedApis/acsemail"
+          }
+        }
+      }
+    }
+  }
+}
