@@ -12,6 +12,10 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
 @Configuration
 @EnableWebSecurity
@@ -24,7 +28,9 @@ public class WebSecurityConfiguration {
     @Value("${petstore.security.enabled:false}")
     private boolean securityEnabled;
 
-    @Value("${azure.entra.external-id.tenant-domain:petshopdemo}")
+    // Module 10: read the tenant from AZURE_TENANT_DOMAIN (same variable as application.yml) - the old
+    // default "petshopdemo" sent every logout to somebody else's tenant
+    @Value("${azure.entra.external-id.tenant-domain:${AZURE_TENANT_DOMAIN:}}")
     private String tenantDomain;
 
     @Value("${AZURE_CLIENT_ID:}")
@@ -90,13 +96,14 @@ public class WebSecurityConfiguration {
                                      org.springframework.security.core.Authentication authentication)
             throws java.io.IOException {
 
-        String baseUrl = request.getScheme() + "://" + request.getServerName() +
-                ":" + request.getServerPort();
+        // Module 10: public URL of the app (https://<fqdn>, no :443/:80). Behind the Container Apps
+        // ingress the scheme/host come from X-Forwarded-* (server.forward-headers-strategy: framework).
+        String baseUrl = ServletUriComponentsBuilder.fromContextPath(request).build().toUriString();
 
         if (tenantDomain != null && !tenantDomain.isEmpty()) {
             String logoutUrl = "https://" + tenantDomain + ".ciamlogin.com/" +
                     tenantDomain + ".onmicrosoft.com/oauth2/v2.0/logout" +
-                    "?post_logout_redirect_uri=" + baseUrl;
+                    "?post_logout_redirect_uri=" + URLEncoder.encode(baseUrl, StandardCharsets.UTF_8);
             response.sendRedirect(logoutUrl);
         } else {
             log.warn("AZURE_TENANT_DOMAIN not configured, using default logout");

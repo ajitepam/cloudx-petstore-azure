@@ -12,6 +12,9 @@ petstore:
     enabled: ${PETSTORE_SECURITY_ENABLED:false}
 server:
   port: ${PETSTOREAPP_SERVER_PORT:8080}
+  # Module 10: trust X-Forwarded-Proto/Host from the Container Apps ingress, so the OAuth2
+  # redirect URI is https://<fqdn>/login/oauth2/code/azure and not http://...
+  forward-headers-strategy: framework
 management:
   endpoints:
     web:

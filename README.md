@@ -361,3 +361,51 @@ petstoreapp --HTTP--> petstoreorderservice --save--> Cosmos DB
   enable the Logic App, update the cart -> App Insights shows attempts 1/4..4/4 -> DLQ -> Logic App run -> email; then restore `order-reservations`.
 
 CLI automation (optional item) was not scripted for this module; every command used is listed in the module notes.
+
+## Module 10 - Authentication with Microsoft Entra External ID
+
+Customers sign up and sign in to **petstoreapp** through **Microsoft Entra External ID** (an *external* / CIAM tenant).
+petstoreapp is a confidential web client: Spring Security `oauth2Login` runs the **OAuth 2.0 authorization code flow** with
+**OpenID Connect**, swaps the code for tokens server-side with the client secret, and shows the user's name from the ID token.
+
+```
+Browser --GET /oauth2/authorization/azure--> petstoreapp (Container Apps, https ingress)
+   | 302 to https://ajitjhapetstore.ciamlogin.com/ajitjhapetstore.onmicrosoft.com/oauth2/v2.0/authorize?response_type=code...
+   v
+External ID tenant "Ajit PetStore"  -- user flow "signupsignin" (email + password; given name, surname, display name)
+   | 302 back to https://petstoreapp.<env>.centralus.azurecontainerapps.io/login/oauth2/code/azure?code=...
+   v
+petstoreapp --POST /oauth2/v2.0/token (code + client secret)--> External ID  -> ID token (name, given_name, family_name, email)
+   -> session, "Hi <name>", Logout (POST + CSRF) -> External ID /oauth2/v2.0/logout -> back to https://<app>
+```
+
+| Item | Value |
+|---|---|
+| External tenant | `Ajit PetStore` / `ajitjhapetstore.onmicrosoft.com` (resource link in `entra-externalid-rg`) |
+| App registration | `PetStore App`, single tenant, Web platform; optional ID-token claims `email`, `given_name`, `family_name`; Graph delegated `openid`/`profile`/`email`/`User.Read` with admin consent |
+| Redirect URIs (Web) | `http://localhost:8080/login/oauth2/code/azure`, `https://petstoreapp.<env>/login/oauth2/code/azure`, `https://petstoreapp.<env>` (post-logout) |
+| User flow | `signupsignin` (Sign up and sign in), linked to PetStore App |
+| petstoreapp settings | `AZURE_TENANT_DOMAIN`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET=secretref:entra-client-secret` (Container Apps secret), `PETSTORE_SECURITY_ENABLED=true` |
+| Base stack | `deploy-module7.sh` in `module10-rg`: pet/product `m7`, order `m9.1` (Service Bus off), petstoreapp `m10` |
+
+### What changed (petstoreapp, image `m10`)
+- `application.yml`: `server.forward-headers-strategy: framework` - TLS ends at the Container Apps ingress, so Spring must trust
+  `X-Forwarded-Proto/Host` to build the **https** redirect URI (otherwise Entra returns `AADSTS50011` redirect URI mismatch).
+- `WebSecurityConfiguration`: tenant read from `AZURE_TENANT_DOMAIN` (the old default `petshopdemo` sent logout to another tenant);
+  post-logout URL built with `ServletUriComponentsBuilder.fromContextPath(request)` (no `:443`) and URL-encoded.
+- `fragments/header.html`: Logout is a **POST** form via `th:action` (Spring Security with CSRF on only accepts POST `/logout`; `th:action` adds the `_csrf` token).
+
+### Issues found and fixed
+1. Portal client secret copied as the **Secret ID** (36-char GUID) instead of the **Value** -> token test `AADSTS7000215 Invalid client secret`;
+   a new secret was created with `az ad app credential reset --append` (signed in to the external tenant with `--allow-no-subscriptions`)
+   straight into a local `chmod 600` file and proven with a `client_credentials` token request (`token_type: Bearer`) - never printed.
+2. https redirect URI behind the ingress, wrong logout tenant, GET logout ignored with CSRF -> the 3 code changes above.
+3. The portal "Authentication" blade is now "Authentication (Preview)" (Add Redirect URI -> Web), different from the course guide.
+4. Supported account types: single tenant (customers of this external tenant only) instead of the guide's multitenant + personal accounts.
+
+### How to test
+Open `https://petstoreapp.<env>` -> **Sign up/in** -> "No account? Create one" (email code, password, names) -> "Hi <name>" ->
+add to cart -> complete order -> **Logout** -> External ID sign-out -> back as "Hi Guest"; sign in again with the same email (password only).
+
+CLI automation (optional item) was not scripted for this module; the External ID tenant and user flow were created in the portal,
+the client secret and Container Apps configuration with the Azure CLI (commands in the module notes).
